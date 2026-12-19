@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Setups — scans, trade plans and odds for stocks, gold, silver and crypto</title>
+<meta name="description" content="Rule-based setups across US stocks, gold and silver ETFs and crypto, each with a full trade plan, 10,000-replay odds and the rule's real record. Educational; not financial advice.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236aa8ff'/%3E%3Cpath d='M7 21l6-7 5 4 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="#/"><span class="logo">M</span>Market Setups</a>
+    <nav class="main" aria-label="Sections">
+      <a href="#/" data-nav="overview">Overview</a>
+      <a href="#/stocks" data-nav="stocks">Stocks</a>
+      <a href="#/metals" data-nav="metals">Gold &amp; Silver</a>
+      <a href="#/crypto" data-nav="crypto">Crypto</a>
+      <a href="#/news" data-nav="news">News</a>
+      <a href="#/about" data-nav="about">Method</a>
+    </nav>
+    <div class="status" id="status"><span class="dot" id="status-dot"></span><span id="status-text">Loading…</span></div>
+  </div>
+</header>
+<main id="app" aria-live="polite"></main>
+<footer>
+  <p>Educational software that reads free, delayed, unofficial public data and does arithmetic. Not financial advice, not an offer to trade, and not connected to any broker. Most people who day trade lose money; a simulation is not a prediction. Built on the open-source <a href="https://github.com/Jakeschincariol/day-trader-skill" rel="noopener">Day Trader skill pack</a> (MIT). Data: Yahoo Finance, Nasdaq Trader.</p>
+</footer>
+<script src="vendor/d3.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

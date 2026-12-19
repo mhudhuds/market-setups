@@ -1,0 +1,109 @@
+name: Refresh and publish
+
+# Runs at 9:05 and 10:20 AM New York time on weekdays. GitHub cron is UTC and has no time zones,
+# so each time is listed for both EST and EDT and the guard step keeps only the one that matches today.
+on:
+  schedule:
+    - cron: "5 13 * * 1-5"   # 9:05 ET in summer (EDT)
+    - cron: "5 14 * * 1-5"   # 9:05 ET in winter (EST)
+    - cron: "20 14 * * 1-5"  # 10:20 ET in summer
+    - cron: "20 15 * * 1-5"  # 10:20 ET in winter
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto, premarket or orb"
+        default: auto
+
+permissions:
+  contents: write   # to save run data on the `data` branch
+  pages: write
+  id-token: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+env:
+  PACK_REPO: https://github.com/jakeschincariol/day-trader-skill.git
+  PACK_SHA: 3d0f4ef6986f4984b7c6bd46f7ff4f87744c3abd   # pinned: change only after reviewing the pack's diff
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Keep only the run that matches New York time
+        id: guard
+        env:
+          SCHED: ${{ github.event.schedule }}
+        run: |
+          if [ -z "$SCHED" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, datetime, zoneinfo
+          m, h = (int(x) for x in os.environ["SCHED"].split()[:2])
+          now = datetime.datetime.now(datetime.timezone.utc)
+          at = now.replace(hour=h, minute=m, second=0, microsecond=0).astimezone(zoneinfo.ZoneInfo("America/New_York"))
+          print("go=%s" % ("true" if at.strftime("%H:%M") in ("09:05", "10:20") else "false"))
+          PY
+
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.go == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.go == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the Day Trader pack at the pinned commit
+        if: steps.guard.outputs.go == 'true'
+        run: |
+          git init -q pack && cd pack
+          git remote add origin "$PACK_REPO"
+          git fetch -q --depth 1 origin "$PACK_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PACK_SHA"
+
+      - name: Check the engine still reproduces the pack's own numbers
+        if: steps.guard.outputs.go == 'true'
+        run: python3 pipeline/test_engine.py pack
+
+      - name: Restore the previous run's data
+        if: steps.guard.outputs.go == 'true'
+        run: |
+          mkdir -p site/data work
+          if git fetch -q --depth 1 origin data 2>/dev/null; then
+            mkdir -p /tmp/prev && git archive FETCH_HEAD | tar -x -C /tmp/prev
+            cp -r /tmp/prev/data/. site/data/ 2>/dev/null || true
+            cp -r /tmp/prev/work/. work/ 2>/dev/null || true
+          fi
+
+      - name: Scan, plan, replay and gather news
+        if: steps.guard.outputs.go == 'true'
+        run: python3 pipeline/refresh.py --pack pack --config config.json --out site/data --work work --mode "${{ github.event.inputs.mode || 'auto' }}"
+
+      - name: Save this run's data to the data branch
+        if: steps.guard.outputs.go == 'true'
+        run: |
+          rm -rf /tmp/save && mkdir -p /tmp/save && cp -r site/data /tmp/save/data
+          mkdir -p /tmp/save/work && cp work/news-state.json /tmp/save/work/ 2>/dev/null || true
+          cd /tmp/save
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "Data $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+
+      - uses: actions/configure-pages@v5
+        if: steps.guard.outputs.go == 'true'
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.go == 'true'
+        with:
+          path: site
+
+      - id: deploy
+        if: steps.guard.outputs.go == 'true'
+        uses: actions/deploy-pages@v4

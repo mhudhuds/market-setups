@@ -1,0 +1,6 @@
+# Run output lives on the `data` branch and in the Pages deploy, not on main
+site/data/
+site/_work/
+work/
+pack/
+__pycache__/
