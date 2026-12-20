@@ -125,14 +125,15 @@
       verdict: reasons.length ? 'BLOCK' : 'PASS', reasons};
   }
 
+  function barEnd(t) { const [hh, mm] = t.split(':').map(Number); const m = hh * 60 + mm + 5; return m >= 1440 ? '24:00' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
   function barSlot(t, coin) { const [hh, mm] = t.split(':').map(Number); return ((hh * 60 + mm - (coin ? 0 : 570)) + 1440) % 1440 / 5; }
   // what the session's own bars after the entry did: first touch of target or stop (both in one bar counts as stop)
   function soFar(d, coin) {
     if (d.status !== 'triggered') return null;
     for (const b of d.bars || []) {
       if (barSlot(b.time, coin) <= d.entry_slot) continue;
-      if (b.low <= d.stop) return {hit: 'stop', time: b.time};
-      if (b.high >= d.target) return {hit: 'target', time: b.time};
+      if (b.low <= d.stop) return {hit: 'stop', time: barEnd(b.time)};
+      if (b.high >= d.target) return {hit: 'target', time: barEnd(b.time)};
     }
     return {hit: null, last: (d.bars || []).length ? d.bars[d.bars.length - 1].close : null};
   }
@@ -291,6 +292,120 @@
         h('input', {type: 'search', placeholder: 'Search headlines', 'aria-label': 'Search headlines', oninput: (e) => { q = e.target.value.toLowerCase(); draw(); }})), box));
   };
 
+  pages.scorecard = async function () {
+    const sc = await getJSON('scorecard.json').catch(() => null);
+    const head = [h('h1', {text: 'Scorecard: did the plans work?'}),
+      h('p', {class: 'lead', text: 'Every plan the site publishes at 10:20 AM ET is logged, then settled at the next morning’s run against what the market actually did. Results are net of estimated costs.'})];
+    if (!sc || !sc.started) {
+      app.replaceChildren(...head, h('section', {class: 'card empty', text: 'The journal starts with the next 10:20 AM ET weekday run. The first results appear the morning after.'}));
+      return;
+    }
+    const R = sc.rule, A = sc.actionable;
+    const cmp = (label, f) => h('tr', {}, h('td', {text: label}), h('td', {class: 'r', text: R.n ? f(R) : '—'}), h('td', {class: 'r', text: A.n ? f(A) : '—'}));
+    const usd0 = (v) => usd(v, 0);
+    const early = R.n < 200;
+    const eqBox = h('div', {class: 'chart', role: 'img', 'aria-label': 'Cumulative result in R, rule record and actionable'});
+    chart(eqBox, () => equityChart(eqBox, R.equity || [], A.equity || [], sc.per_r));
+    const calBox = h('div', {class: 'chart', role: 'img', 'aria-label': 'Predicted versus actual target-first rate'});
+    chart(calBox, () => calibChart(calBox, sc.calibration));
+    const grp = (rows) => table(rows, [
+      {key: 'group', label: 'Group'}, {key: 'n', label: 'Trades', right: true},
+      {key: 'win_rate', label: 'Win rate', right: true, fmt: (r) => pct(r.win_rate)},
+      {key: 'avg_r', label: 'Avg R', right: true, fmt: (r) => Rf(r.avg_r), cls: (r) => cls(r.avg_r)},
+      {key: 'total_r', label: 'Total R', right: true, fmt: (r) => Rf(r.total_r), cls: (r) => cls(r.total_r)},
+      {key: 'dollars', label: `$ at ${usd0(sc.per_r)}/R`, right: true, fmt: (r) => usd0(r.dollars), cls: (r) => cls(r.dollars)}], {empty: 'No settled trades yet.'});
+    let tally = 'rule';
+    const logBox = h('div');
+    const drawLog = () => logBox.replaceChildren(table(sc.log.filter((r) => tally === 'all' || (tally === 'rule' ? r.status === 'settled' : r.act_r_net != null && r.act_r_net !== '')), [
+      {key: 'day', label: 'Session'}, {key: 'symbol', label: 'Ticker', fmt: symCell}, {key: 'class', label: 'Class'},
+      {key: 'status', label: 'Status', fmt: (r) => r.status === 'settled' ? (r.outcome || '') : r.status === 'no_trade' ? 'no trigger' : r.status},
+      {key: 'entry_time', label: 'Entry at'}, {key: 'entry', label: 'Entry', right: true, fmt: (r) => px(r.entry)},
+      {key: 'exit_time', label: 'Exit at'}, {key: 'exit', label: 'Exit', right: true, fmt: (r) => px(r.exit)},
+      {key: 'r_net', label: 'Rule R', right: true, fmt: (r) => r.r_net == null || r.r_net === '' ? '' : Rf(+r.r_net), cls: (r) => cls(+r.r_net), sort: (r) => r.r_net === '' ? null : +r.r_net},
+      {key: 'act_r_net', label: 'Actionable R', right: true, fmt: (r) => r.act_r_net == null || r.act_r_net === '' ? '' : Rf(+r.act_r_net), cls: (r) => cls(+r.act_r_net), sort: (r) => r.act_r_net === '' ? null : +r.act_r_net},
+      {key: 'p_target', label: 'Predicted', right: true, fmt: (r) => r.p_target ? pct(+r.p_target) : ''}],
+      {tall: true, sort: {key: 'day', dir: -1}, empty: 'Nothing in this view yet.'}));
+    drawLog();
+    const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Which trades'}, ...[['rule', 'Rule record'], ['act', 'Actionable'], ['all', 'Everything logged']].map(([v, t]) =>
+      h('button', {'aria-pressed': v === tally ? 'true' : 'false', text: t, onclick: (e) => { tally = v; seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === e.currentTarget ? 'true' : 'false')); drawLog(); }})));
+    app.replaceChildren(...head,
+      h('p', {class: 'disclaimer', style: 'margin-top:4px', text: early
+        ? `Early days: ${int(R.n)} settled trades since ${sc.started}. Below about 200 trades (roughly 4–8 weeks) one good or bad day can swing everything; read these as a log, not a verdict.`
+        : `${int(R.n)} settled trades since ${sc.started}. Past results, net of assumed costs; the future can differ.`}),
+      h('section', {class: 'grid g-kpi'},
+        kpi('Rule record', R.n ? Rf(R.total_r) : '—', R.n ? `${int(R.n)} trades · ${usd0(R.dollars)} at ${usd0(sc.per_r)}/R` : 'no settled trades yet'),
+        kpi('Actionable', A.n ? Rf(A.total_r) : '—', A.n ? `${int(A.n)} trades · ${usd0(A.dollars)}` : 'no settled trades yet'),
+        kpi('Win rate (rule)', R.n ? pct(R.win_rate) : '—', R.n ? `${R.target} target · ${R.stop} stop · ${R.close} close` : ''),
+        kpi('Worst drawdown (rule)', R.n ? (R.max_dd_r < 0 ? Rf(R.max_dd_r) : 'None yet') : '—', R.n && R.max_dd_r < 0 ? usd0(R.max_dd_dollars) : 'peak-to-trough, by session'),
+        kpi('Waiting to settle', int(sc.pending), `last settled ${sc.last_settled || '—'}`)),
+      h('section', {class: 'grid g-2'},
+        h('div', {class: 'card'}, h('h2', {text: 'Running total, in R'}),
+          h('p', {class: 'muted small', style: 'margin-bottom:10px', text: `Summed by session, net of costs. 1R = ${usd0(sc.per_r)} at the site’s default $5,000 and 1% (not compounded).`}), eqBox,
+          h('div', {class: 'legend'}, h('span', {}, h('span', {class: 'sw', style: 'background:var(--accent)'}), 'Rule record'), h('span', {}, h('span', {class: 'sw', style: 'background:var(--neutral)'}), 'Actionable'))),
+        h('div', {class: 'card'}, h('h2', {text: 'Rule record vs actionable'}),
+          h('p', {class: 'muted small', style: 'margin-bottom:10px', text: 'Rule record: every trigger in a published session; it tests the method. Actionable: only plans still open when the page went out, entered at the price the page showed; it is what a reader could have traded.'}),
+          h('table', {}, h('thead', {}, h('tr', {}, h('th', {text: ''}), h('th', {class: 'r', text: 'Rule record'}), h('th', {class: 'r', text: 'Actionable'}))),
+            h('tbody', {}, cmp('Trades', (x) => int(x.n)), cmp('Win rate', (x) => pct(x.win_rate)), cmp('Average R', (x) => Rf(x.avg_r)),
+              cmp('Total R, net', (x) => Rf(x.total_r)), cmp('Total R, before costs', (x) => Rf(x.total_r_gross)),
+              cmp('Profit factor', (x) => x.profit_factor == null ? '—' : x.profit_factor.toFixed(2)),
+              cmp('Worst drawdown', (x) => Rf(x.max_dd_r)), cmp('Sharpe (daily, annualised)', (x) => x.sharpe == null ? 'needs 5+ days' : x.sharpe.toFixed(2)),
+              cmp('In dollars', (x) => usd0(x.dollars)))))),
+      h('section', {class: 'grid g-2'},
+        h('div', {class: 'card'}, h('h2', {text: 'By asset class'}), h('h3', {class: 'small muted', text: 'Rule record', style: 'margin:6px 0'}), grp(sc.rule_by_class),
+          h('h3', {class: 'small muted', text: 'Actionable', style: 'margin:12px 0 6px'}), grp(sc.act_by_class)),
+        h('div', {class: 'card'}, h('h2', {text: 'By why it was covered'}), h('h3', {class: 'small muted', text: 'Rule record', style: 'margin:6px 0'}), grp(sc.rule_by_why),
+          h('h3', {class: 'small muted', text: 'Actionable', style: 'margin:12px 0 6px'}), grp(sc.act_by_why))),
+      h('section', {class: 'card'}, h('h2', {text: 'Were the odds right?'}),
+        h('p', {class: 'muted small', style: 'margin-bottom:10px', text: 'Plans grouped by the Time Machine’s predicted chance of reaching the target first, against how often they actually did. Points on the dashed line mean the predictions were accurate; small groups are noisy.'}), calBox),
+      h('section', {class: 'card'}, h('div', {class: 'card-head'}, h('div', {}, h('h2', {text: 'Trade log'}),
+        h('p', {class: 'muted small'}, `Costs assumed per side: stocks and ETFs ${sc.costs.stock_pct}%, crypto ${sc.costs.crypto_pct}%. Exit times marked * used the last bar available. `, h('a', {href: 'data/journal.csv', download: 'journal.csv', text: 'Download the full journal (CSV)'}))), seg), logBox));
+  };
+
+  function equityChart(box, rule, act, perR) {
+    if (!rule.length) { box.replaceChildren(h('p', {class: 'empty', text: 'No settled sessions yet.'})); return; }
+    const H = 260, m = {t: 12, r: 14, b: 26};
+    const {svg, W} = svgIn(box, H);
+    const parse = (s) => new Date(s.day + 'T00:00:00Z');
+    const all = rule.concat(act);
+    const y = d3.scaleLinear().domain(d3.extent(all.map((p) => p.r).concat([0]))).nice().range([H - m.b, m.t]);
+    const left = leftAxis(svg, y, W, m.r, (v) => Rf(v), 5);
+    const days = d3.extent(all, parse);
+    const x = days[0].getTime() === days[1].getTime() ? d3.scaleUtc().domain([d3.utcDay.offset(days[0], -1), d3.utcDay.offset(days[1], 1)]).range([left, W - m.r]) : d3.scaleUtc().domain(days).range([left, W - m.r]);
+    const uniq = [...new Set(all.map((p) => p.day))].map((d) => new Date(d + 'T00:00:00Z'));
+    const ax = d3.axisBottom(x).tickFormat(d3.utcFormat('%b %-d')).tickSizeOuter(0);
+    if (uniq.length <= 8) ax.tickValues(uniq); else ax.ticks(W < 500 ? 3 : 6);
+    svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(ax);
+    svg.append('line').attr('x1', left).attr('x2', W - m.r).attr('y1', y(0)).attr('y2', y(0)).style('stroke', css('--line'));
+    const tip = tooltip(box);
+    [[act, css('--neutral'), 'Actionable'], [rule, css('--accent'), 'Rule record']].forEach(([pts, col, name]) => {
+      if (!pts.length) return;
+      svg.append('path').datum(pts).attr('d', d3.line().x((p) => x(parse(p))).y((p) => y(p.r))).attr('fill', 'none').style('stroke', col).attr('stroke-width', 2);
+      svg.selectAll(null).data(pts).join('circle').attr('cx', (p) => x(parse(p))).attr('cy', (p) => y(p.r)).attr('r', pts.length > 40 ? 2 : 4).style('fill', col)
+        .on('pointermove', (ev, p) => { tip.textContent = `${name} · ${p.day}: ${Rf(p.r)} (${usd(p.r * perR, 0)})`; const [a, b] = d3.pointer(ev, box); placeTip(tip, box, a, b - 30); })
+        .on('pointerleave', () => { tip.hidden = true; });
+    });
+  }
+
+  function calibChart(box, rows) {
+    if (!rows.length) { box.replaceChildren(h('p', {class: 'empty', text: 'No settled predictions yet.'})); return; }
+    const H = 260, m = {t: 12, r: 14, b: 34};
+    const {svg, W} = svgIn(box, H);
+    const mx = Math.max(0.7, d3.max(rows, (r) => Math.max(r.predicted, r.actual)) + 0.05);
+    const y = d3.scaleLinear().domain([0, mx]).range([H - m.b, m.t]);
+    const left = leftAxis(svg, y, W, m.r, d3.format('.0%'), 4);
+    const x = d3.scaleLinear().domain([0, mx]).range([left, W - m.r]);
+    svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).ticks(5).tickFormat(d3.format('.0%')));
+    svg.append('text').attr('x', W - m.r).attr('y', H - 4).attr('text-anchor', 'end').text('predicted →');
+    svg.append('text').attr('x', left + 4).attr('y', m.t + 10).text('↑ actual');
+    svg.append('line').attr('x1', x(0)).attr('y1', y(0)).attr('x2', x(mx)).attr('y2', y(mx)).style('stroke', css('--neutral')).attr('stroke-dasharray', '4 4');
+    const rr = d3.scaleSqrt().domain([0, d3.max(rows, (r) => r.n)]).range([3, 14]);
+    const tip = tooltip(box);
+    svg.selectAll('circle').data(rows).join('circle').attr('cx', (r) => x(r.predicted)).attr('cy', (r) => y(r.actual)).attr('r', (r) => rr(r.n))
+      .style('fill', css('--accent')).style('fill-opacity', 0.6).style('stroke', css('--accent'))
+      .on('pointermove', (ev, r) => { tip.textContent = `Predicted ${r.bin}: ${r.n} plans, predicted ${pct(r.predicted)}, actual ${pct(r.actual)}`; const [a, b] = d3.pointer(ev, box); placeTip(tip, box, a, b - 30); })
+      .on('pointerleave', () => { tip.hidden = true; });
+  }
+
   pages.about = async function () {
     const s = await getJSON('summary.json').catch(() => ({}));
     const p = (t) => h('p', {text: t, style: 'margin-bottom:10px'});
@@ -301,7 +416,8 @@
           h('li', {text: 'Trade plan for each covered asset: the opening range is the first 15 minutes; entry is the first 5-minute bar to close above its high; the stop is the range midpoint rounded down to the cent; the target is one times the risk (1R).'}),
           h('li', {text: 'Time Machine: the rest of the session is rebuilt 10,000 times (seed 19) from the asset’s own 5-minute bars at that time of day over its last ~59 sessions, and the same rule is replayed on every one of those real sessions.'}),
           h('li', {text: 'Sizing and risk check run in your browser with the pack’s rules: whole shares (fractional units for coins) inside your max loss, position cap, max order and cash after a buffer; PASS or BLOCK on max loss, daily loss limit, reward:risk and the entry window.'}),
-          h('li', {text: 'News Monitor: Yahoo Finance headlines per ticker, tagged. No SEC filings are fetched.'})),
+          h('li', {text: 'News Monitor: Yahoo Finance headlines per ticker, tagged. No SEC filings are fetched.'}),
+          h('li', {text: 'Journal: every plan published at 10:20 AM ET is logged, then settled the next morning with the same rule (stop first, then target, else out at the session’s last close), net of assumed costs. See Scorecard.'})),
         h('h2', {text: 'Crypto', style: 'margin-top:14px'}),
         p('The pack’s tools are built for New York market hours. For coins the same simulation code runs on UTC days (288 five-minute bars) with the opening range at 00:00–00:15 UTC. This adaptation is checked by reproducing the pack’s published TSLA result exactly (target first 29.4%, stop first 25.5%, record 13/15/5 of 33) when set to New York sessions.'),
         h('h2', {text: 'Limits of this', style: 'margin-top:14px'}),
@@ -378,6 +494,10 @@
     parts.push(h('section', {class: 'card'}, h('h2', {text: 'Daily closes, last 60 sessions'}), dailyBox,
       h('div', {class: 'legend'}, h('span', {}, h('span', {class: 'sw', style: 'background:var(--accent)'}), 'Close'), h('span', {}, h('span', {class: 'sw', style: 'background:var(--neutral)'}), '20-day average'))));
 
+    const rec = ((await getJSON('scorecard.json').catch(() => ({}))).by_symbol || {})[sym];
+    parts.splice(3, 0, h('p', {class: 'small muted', style: 'margin:-4px 0 4px'}, 'Live record on this site: ',
+      rec ? h('b', {class: cls(rec.total_r), text: `${rec.n} settled ${rec.n === 1 ? 'trade' : 'trades'}, ${rec.target} target / ${rec.stop} stop / ${rec.close} close, ${Rf(rec.total_r)} net`}) : 'none settled yet',
+      ' · ', h('a', {href: '#/scorecard', text: 'Scorecard'})));
     const nws = d.news || [];
     parts.push(h('section', {class: 'grid g-2'},
       h('div', {class: 'card'}, h('h2', {text: 'Headlines, last 24 hours'}), nws.length ? h('ul', {style: 'padding-left:18px;margin:8px 0 0'}, ...nws.map((n) => h('li', {style: 'margin-bottom:8px'},

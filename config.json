@@ -1,8 +1,30 @@
 {
   "_note": "Edit this file to change what the site covers. The next scheduled refresh picks it up.",
-  "watchlist": ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"],
-  "metals": ["GLD", "SLV"],
-  "coins": ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "BNB-USD", "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD", "DOT-USD"],
+  "watchlist": [
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "AMZN",
+    "GOOGL",
+    "META",
+    "TSLA"
+  ],
+  "metals": [
+    "GLD",
+    "SLV"
+  ],
+  "coins": [
+    "BTC-USD",
+    "ETH-USD",
+    "SOL-USD",
+    "XRP-USD",
+    "BNB-USD",
+    "DOGE-USD",
+    "ADA-USD",
+    "AVAX-USD",
+    "LINK-USD",
+    "DOT-USD"
+  ],
   "top_breakouts": 25,
   "liquid_top": 500,
   "news_top": 40,
@@ -19,5 +41,10 @@
     "no_entries_after": "15:30",
     "flat_by": "15:55",
     "paper": true
+  },
+  "journal": {
+    "cost_pct_stock": 0.05,
+    "cost_pct_crypto": 0.1,
+    "_note": "Assumed slippage + fees per side, in percent of price. Deducted from every journal result."
   }
 }

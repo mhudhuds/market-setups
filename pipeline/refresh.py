@@ -143,15 +143,20 @@ top = [h["symbol"] for h in sorted(orb["rows"], key=lambda x: -(x["dollar_vol_m"
 covered = list(dict.fromkeys(watch + metals + coins + top))
 ny, utc = engine.Session("ny", tm), engine.Session("utc", tm)
 ny_day = orb_day  # today on a trading day, else the last trading day
+def bar_end(t):  # bar END time, matching the entry time the site shows
+    m = int(t[:2]) * 60 + int(t[3:]) + 5
+    return "24:00" if m >= 1440 else "%02d:%02d" % (m // 60, m % 60)
+
+
 def so_far(o):
     """What the session's own bars after the entry did: 'target', 'stop' (both in one bar counts as stop) or 'open'."""
     if o.get("status") != "triggered":
         return None
     for b in (x for x in o["bars"] if x["slot"] > o["entry_slot"]):
         if b["low"] <= o["stop"]:
-            return {"hit": "stop", "time": b["time"]}
+            return {"hit": "stop", "time": bar_end(b["time"])}
         if b["high"] >= o["target"]:
-            return {"hit": "target", "time": b["time"]}
+            return {"hit": "target", "time": bar_end(b["time"])}
     return {"hit": None, "time": None}
 cov_rows = []
 for sym in covered:

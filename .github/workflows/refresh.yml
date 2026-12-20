@@ -70,19 +70,28 @@ jobs:
         if: steps.guard.outputs.go == 'true'
         run: python3 pipeline/test_engine.py pack
 
-      - name: Restore the previous run's data
+      - name: Restore the previous run's data (stop if it exists but cannot be read)
         if: steps.guard.outputs.go == 'true'
         run: |
           mkdir -p site/data work
-          if git fetch -q --depth 1 origin data 2>/dev/null; then
-            mkdir -p /tmp/prev && git archive FETCH_HEAD | tar -x -C /tmp/prev
-            cp -r /tmp/prev/data/. site/data/ 2>/dev/null || true
-            cp -r /tmp/prev/work/. work/ 2>/dev/null || true
+          set +e; git ls-remote --exit-code --heads origin data >/dev/null; rc=$?; set -e
+          if [ $rc -eq 2 ]; then echo "No data branch yet: first run"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "::error::Could not check the data branch; stopping so the journal is not overwritten"; exit 1; fi
+          git fetch -q --depth 1 origin data
+          mkdir -p /tmp/prev && git archive FETCH_HEAD | tar -x -C /tmp/prev
+          cp -r /tmp/prev/data/. site/data/ 2>/dev/null || true
+          cp -r /tmp/prev/work/. work/ 2>/dev/null || true
+          if git cat-file -e FETCH_HEAD:data/journal.csv 2>/dev/null && [ ! -s site/data/journal.csv ]; then
+            echo "::error::journal.csv did not restore; stopping"; exit 1
           fi
 
       - name: Scan, plan, replay and gather news
         if: steps.guard.outputs.go == 'true'
         run: python3 pipeline/refresh.py --pack pack --config config.json --out site/data --work work --mode "${{ github.event.inputs.mode || 'auto' }}"
+
+      - name: Settle, log and score the trade journal
+        if: steps.guard.outputs.go == 'true'
+        run: python3 pipeline/journal.py --pack pack --config config.json --data site/data
 
       - name: Save this run's data to the data branch
         if: steps.guard.outputs.go == 'true'

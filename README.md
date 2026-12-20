@@ -14,6 +14,7 @@ It is research and paper trading only. The site cannot place orders.
 | `pipeline/refresh.py` | Runs the pack's own tools: the scanner (Nasdaq Trader universe, Yahoo daily charts), the opening-range breakout scan, the Time Machine and the News Monitor. It writes JSON into `site/data/`. |
 | `pipeline/engine.py` | Drives the pack's Time Machine code with a choice of session: New York (stocks, GLD, SLV) or the UTC day (crypto, opening range 00:00–00:15 UTC). |
 | `pipeline/test_engine.py` | Runs on every refresh. It checks that the engine, set to New York sessions, reproduces the pack's own TSLA numbers exactly. If it does not, the run stops and nothing is published. |
+| `pipeline/journal.py` | The trade journal. It logs every plan published at 10:20 ET and settles each one at the next run with the pack's own rule: stop first, then target, else out at the session's last close. Results are net of the costs set in `config.json`. It writes `journal.csv` and `scorecard.json`. |
 | `site/` | The website: plain HTML, CSS and JavaScript with d3, and no external requests. Position sizing and the risk check run in the visitor's browser. |
 | `config.json` | The one file you edit: the watchlist, metals, coins, how many breakouts get full coverage, and the default account and risk limits. |
 
@@ -32,6 +33,18 @@ Edit `config.json` and commit the change. The next run uses it.
 - `watchlist`, `metals`, `coins`: these always get a full trade plan. Use Yahoo symbols for coins, for example `"SOL-USD"`.
 - `top_breakouts`: how many of the most-traded opening-range breakouts also get a full plan (25 by default).
 - `account`: the sliders' starting values ($5,000 and 1%) and the risk limits used by the PASS/BLOCK check.
+- `journal`: the assumed costs per side, in percent of price (stocks and ETFs 0.05, crypto 0.10).
+
+## Scorecard
+
+The Scorecard page keeps two tallies:
+
+- **Rule record:** every trigger of the rule in a published session. This tests the method.
+- **Actionable:** only plans that were still open when the page went out, entered at the price the page showed. This is what a reader could actually have traded.
+
+It shows the running total in R and in dollars (at the site's default $5,000 and 1%), with win rate, drawdown and Sharpe by asset class and by why each asset was covered. It also compares the Time Machine's predicted odds with what happened. The whole journal can be downloaded as `data/journal.csv`.
+
+Expect roughly 200 trades (4–8 weeks) before the numbers mean much. If the earlier data can't be restored, the workflow stops rather than overwrite the journal.
 
 ## Limits
 
