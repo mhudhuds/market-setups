@@ -97,7 +97,9 @@ def settle(rows, tm, cfg, now_utc):
             continue
         bars = o.get("bars") or []
         last_slot = sess.n - 1
-        if not bars or (max(b["slot"] for b in bars) < last_slot - 2):
+        # A finished session can end early (half-days such as 24 Dec): settle at its last bar, marked *.
+        # Only wait when bars are missing and the session ended less than a day ago (data may lag).
+        if not bars or (max(b["slot"] for b in bars) < last_slot - 2 and age < 1):
             row["note"] = "session bars incomplete"
             if age > 6:
                 row["status"] = "void"
@@ -111,6 +113,8 @@ def settle(rows, tm, cfg, now_utc):
             g, n = r_of(o["entry"], o["stop"], ex, cost)
             row.update({"entry_time": o["entry_time"], "entry": o["entry"], "stop": o["stop"],
                         "target": o["target"], "outcome": oc, "exit": ex, "exit_time": at, "r_gross": g, "r_net": n})
+            if at.endswith("*"):
+                row["note"] = "session ended early or last bars missing; out at the last bar"
         if row["pub_open"] == "1":
             fill, stop, target = fnum(row["act_fill"]), fnum(row["pub_stop"]), fnum(row["pub_target"])
             if fill is not None and stop < fill < target:
