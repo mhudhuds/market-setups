@@ -33,7 +33,8 @@ Edit `config.json` and commit the change. The next run uses it.
 - `watchlist`, `metals`, `coins`: these always get a full trade plan. Use Yahoo symbols for coins, for example `"SOL-USD"`.
 - `top_breakouts`: how many of the most-traded opening-range breakouts also get a full plan (25 by default).
 - `account`: the sliders' starting values ($5,000 and 1%) and the risk limits used by the PASS/BLOCK check.
-- `journal`: the assumed costs per side, in percent of price (stocks and ETFs 0.05, crypto 0.10).
+- `journal`: the assumed costs per side, in percent of price (stocks and ETFs 0.05, crypto 0.10), and `max_cost_share_pct`, the cost filter's limit (20).
+- `spread_seeds`: extra Monte Carlo seeds for an odds spread (0 = off; see Limits).
 
 ## Scorecard
 
@@ -43,6 +44,10 @@ The Scorecard page keeps two tallies:
 - **Actionable:** only plans that were still open when the page went out, entered at the price the page showed. This is what a reader could actually have traded.
 
 It shows the running total in R and in dollars (at the site's default $5,000 and 1%), with win rate, drawdown and Sharpe by asset class and by why each asset was covered. It also compares the Time Machine's predicted odds with what happened. The whole journal can be downloaded as `data/journal.csv`.
+
+**Cost filter.** The risk check blocks any plan whose round-trip cost (2 × cost × entry) is more than `max_cost_share_pct` (20%) of its risk (entry − stop). This applies to every asset class. Blocked plans still show on the site, marked "Blocked: costs". The journal records them but leaves them out of both tallies, and the Scorecard shows what they would have made. The filter is re-applied to the whole journal on every run, so changing the limit re-scores everything.
+
+**Publish timing.** GitHub can start scheduled runs hours late. Each plan is logged with its real publish time, and the Scorecard says how many stock sessions went out by 10:45 AM ET.
 
 Expect roughly 200 trades (4–8 weeks) before the numbers mean much. If the earlier data can't be restored, the workflow stops rather than overwrite the journal.
 

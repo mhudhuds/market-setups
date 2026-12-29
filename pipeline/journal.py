@@ -18,7 +18,9 @@ Two tallies:
               could actually have got; stop and target are as published.
 
 R is net of costs: cost_pct per side (config "journal") on entry and exit, divided by the risk per
-unit. Dollars are R x (budget x risk_pct), the site's default sizing, not compounded.
+unit. Cost filter: a trade whose round-trip cost (2 x cost x entry) is more than max_cost_share_pct of
+its risk is "blocked": its outcome is still recorded, but it is left out of both tallies. The filter is
+re-applied to every row on each run, so changing the limit re-scores the whole journal. Dollars are R x (budget x risk_pct), the site's default sizing, not compounded.
 """
 import argparse
 import csv
@@ -36,7 +38,8 @@ import engine  # noqa: E402
 FIELDS = ["day", "symbol", "class", "why", "session", "published_utc", "pub_status", "pub_open",
           "p_target", "p_stop", "pub_entry", "pub_stop", "pub_target", "act_slot", "act_fill",
           "status", "entry_time", "entry", "stop", "target", "outcome", "exit", "exit_time",
-          "r_gross", "r_net", "act_outcome", "act_exit", "act_r_gross", "act_r_net", "settled_utc", "note"]
+          "r_gross", "r_net", "act_outcome", "act_exit", "act_r_gross", "act_r_net", "settled_utc", "note",
+          "cost_share", "act_cost_share"]
 
 
 def fnum(v):
@@ -145,6 +148,30 @@ def settle(rows, tm, cfg, now_utc, work=None):
                 row["pub_open"] = "0"
 
 
+def cost_share(entry, stop, cost):
+    entry, stop = fnum(entry), fnum(stop)
+    return None if entry is None or stop is None or entry <= stop else 2 * cost * entry / (entry - stop)
+
+
+def apply_cost_filter(rows, cfg):
+    """settled <-> blocked by the current limit; actionable rows get act_cost_share checked too."""
+    lim = cfg.get("max_cost_share_pct", 100) / 100
+    for r in rows:
+        if r["status"] not in ("settled", "blocked"):
+            continue
+        cost = cfg["cost_pct_crypto" if r["session"] == "utc" else "cost_pct_stock"] / 100
+        cs = cost_share(r["entry"], r["stop"], cost)
+        r["cost_share"] = round(cs, 4) if cs is not None else None
+        r["status"] = "blocked" if cs is not None and cs > lim else "settled"
+        if r.get("act_r_net") not in (None, ""):
+            acs = cost_share(r["act_fill"], r["pub_stop"], cost)
+            r["act_cost_share"] = round(acs, 4) if acs is not None else None
+
+
+def act_ok(r, lim):
+    return r.get("act_r_net") not in (None, "") and (fnum(r.get("act_cost_share")) or 0) <= lim
+
+
 def log(rows, data, tm, now_utc):
     summ = json.load(open(os.path.join(data, "summary.json")))
     if summ.get("mode") != "orb":
@@ -227,11 +254,20 @@ def group(trades, field, key, per_r):
     return out
 
 
-def scorecard(rows, cfg_all):
+def scorecard(rows, cfg_all, tm):
     acct = cfg_all["account"]
     per_r = acct["budget"] * acct["risk_pct"] / 100
+    lim = cfg_all["journal"].get("max_cost_share_pct", 100) / 100
     settled = sorted([r for r in rows if r["status"] == "settled"], key=lambda r: (r["day"], r["symbol"]))
-    act = [r for r in settled if r.get("act_r_net") not in (None, "")]
+    act = [r for r in settled if act_ok(r, lim)]
+    blocked = [r for r in rows if r["status"] == "blocked"]
+    # publish timing: GitHub can start scheduled runs late, so say how many sessions went out late
+    pubs = {}
+    for r in rows:
+        et = tm.to_eastern(datetime.datetime.strptime(r["published_utc"][:16], "%Y-%m-%dT%H:%M"))
+        r["published_et"] = et.strftime("%m-%d %H:%M")
+        if r["session"] == "ny":
+            pubs[r["day"]] = (et.date().isoformat() == r["day"] and (et.hour, et.minute) <= (10, 45))
     calib = []
     pred = [r for r in settled if r["pub_status"] == "triggered" and r.get("p_target") not in (None, "")]
     for lo, hi in ((0, .2), (.2, .3), (.3, .4), (.4, .5), (.5, .6), (.6, 1.01)):
@@ -248,13 +284,16 @@ def scorecard(rows, cfg_all):
         s["total_r"] = round(s["total_r"] + fnum(r["r_net"]), 3)
     log_rows = [{k: r.get(k) for k in ("day", "symbol", "class", "why", "status", "pub_status", "entry_time", "entry",
                                       "stop", "target", "outcome", "exit", "exit_time", "r_net", "act_outcome", "act_r_net",
-                                      "p_target")} for r in sorted(rows, key=lambda r: (r["day"], r["symbol"]), reverse=True)]
+                                      "p_target", "published_et", "cost_share", "act_cost_share")} for r in sorted(rows, key=lambda r: (r["day"], r["symbol"]), reverse=True)]
     return {
         "started": min((r["day"] for r in rows), default=None), "last_settled": settled[-1]["day"] if settled else None,
         "pending": sum(1 for r in rows if r["status"] == "pending"),
         "no_trade": sum(1 for r in rows if r["status"] == "no_trade"),
         "void": sum(1 for r in rows if r["status"] == "void"),
         "per_r": per_r, "costs": {"stock_pct": cfg_all["journal"]["cost_pct_stock"], "crypto_pct": cfg_all["journal"]["cost_pct_crypto"]},
+        "blocked": {"n": len(blocked), "would_r": round(sum(fnum(r["r_net"]) for r in blocked if r.get("r_net") not in (None, "")), 3),
+                    "limit_pct": cfg_all["journal"].get("max_cost_share_pct")},
+        "timing": {"stock_sessions": len(pubs), "on_time": sum(1 for v in pubs.values() if v)},
         "rule": stats(settled, "r_net", per_r), "actionable": stats(act, "act_r_net", per_r),
         "rule_by_class": group(settled, "class", "r_net", per_r), "act_by_class": group(act, "class", "act_r_net", per_r),
         "rule_by_why": group(settled, "why", "r_net", per_r), "act_by_why": group(act, "why", "act_r_net", per_r),
@@ -279,6 +318,7 @@ def main():
     work = os.path.abspath(a.work) if a.work else os.path.join(os.path.dirname(os.path.abspath(a.data)), "_work")
     settle(rows, tm, cfg_all["journal"], now, work)
     added = log(rows, a.data, tm, now)
+    apply_cost_filter(rows, cfg_all["journal"])
     tmp = path + ".tmp"
     with open(tmp, "w", newline="") as fh:
         w = csv.DictWriter(fh, FIELDS, extrasaction="ignore")
@@ -286,7 +326,7 @@ def main():
         for r in sorted(rows, key=lambda r: (r["day"], r["symbol"])):
             w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in FIELDS})
     os.replace(tmp, path)
-    sc = scorecard(rows, cfg_all)
+    sc = scorecard(rows, cfg_all, tm)
     with open(os.path.join(a.data, "scorecard.json"), "w") as fh:
         json.dump(sc, fh, separators=(",", ":"))
     print(json.dumps({"rows_before": before, "added": added, "pending": sc["pending"],

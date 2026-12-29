@@ -188,6 +188,10 @@ for sym in covered:
            "data_flags": o.get("data_flags") or [], "verdict": o.get("verdict"),
            "error": o.get("error") or o.get("mc_error"), "setups": b.get("setups", [])}
     row["so_far"] = so_far(o)
+    if o.get("status") == "triggered":  # round-trip cost as a share of the risk; the risk check blocks above the limit
+        cpct = CFG["journal"]["cost_pct_crypto" if is_coin else "cost_pct_stock"] / 100
+        row["cost_share"] = round(2 * cpct * o["entry"] / (o["entry"] - o["stop"]), 4)
+        row["cost_blocked"] = row["cost_share"] > CFG["journal"].get("max_cost_share_pct", 100) / 100
     cov_rows.append(row)
     doc = dict(o, symbol=sym, board=b, why=why, closes=closes.get(sym, []))
     for k in ("bars",):
@@ -256,7 +260,7 @@ dump("orb.json", orb)
 dump("opps.json", opps)
 dump("covered.json", cov_rows)
 dump("news.json", news)
-dump("config.json", {"account": CFG["account"]})
+dump("config.json", {"account": CFG["account"], "journal": CFG["journal"]})
 dump("summary.json", {
     "run_at_et": ET.strftime("%Y-%m-%d %H:%M"), "run_at_utc": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": mode,
     "closes_through": through, "orb_day": orb.get("day"), "universe_n": len(universe), "liquid_n": len(liquid),

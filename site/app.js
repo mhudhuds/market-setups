@@ -23,7 +23,7 @@
     return e;
   }
   const safeHref = (u) => (typeof u === 'string' && /^https?:\/\//.test(u) ? u : null);
-  const px = (v) => v == null ? '—' : Math.abs(v) < 1 ? Number(v).toFixed(4) : Math.abs(v) < 10 ? Number(v).toFixed(3) : Number(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const px = (v) => v == null || v === '' ? '—' : Math.abs(v) < 1 ? Number(v).toFixed(4) : Math.abs(v) < 10 ? Number(v).toFixed(3) : Number(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const usd = (v, d = 2) => v == null ? '—' : (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
   const pct = (v, d = 1) => v == null ? '—' : (v * 100).toFixed(d) + '%';
   const chg = (v) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2) + '%';
@@ -119,6 +119,11 @@
     if (loss > maxLoss + 1e-9) reasons.push('Loss at stop over the max loss');
     if (loss > daily + 1e-9) reasons.push('Loss at stop over the daily loss limit');
     if (rr < cfg.min_reward_risk) reasons.push(`Reward:risk below ${cfg.min_reward_risk}`);
+    const jc = cfg.journal;
+    if (jc) {
+      const share = 2 * (coin ? jc.cost_pct_crypto : jc.cost_pct_stock) / 100 * entry / rps;
+      if (share > jc.max_cost_share_pct / 100) reasons.push(`Costs eat ${Math.round(share * 100)}% of the risk (limit ${jc.max_cost_share_pct}%): the stop is too tight to pay for the round trip`);
+    }
     if (!coin && a.entry_time && (a.entry_time < cfg.no_entries_before || a.entry_time > cfg.no_entries_after))
       reasons.push(`Entry at ${a.entry_time} is outside the ${cfg.no_entries_before}–${cfg.no_entries_after} window`);
     return {coin, maxLoss, qty: coin ? Math.round(qty * 1e6) / 1e6 : qty, caps, loss, gain, cost, daily, rr, cashAfter: cents(account - cost),
@@ -197,6 +202,7 @@
     const lv = (l, v) => h('div', {}, l, h('b', {text: v}));
     return h('a', {class: 'card plan', href: link(c.symbol)},
       h('div', {class: 'top'}, h('span', {class: 'sym', text: c.symbol}),
+        c.cost_blocked && !(c.so_far && c.so_far.hit) ? h('span', {class: 'pill bad', text: 'Blocked: costs', title: `Round-trip costs would be ${Math.round(c.cost_share * 100)}% of the risk`}) :
         c.so_far && c.so_far.hit ? h('span', {class: 'pill ' + (c.so_far.hit === 'target' ? 'ok' : 'bad'), text: `${c.so_far.hit === 'target' ? 'Hit target' : 'Hit stop'} ${c.so_far.time}`}) : pill(c.status)),
       h('div', {class: 'xs muted', text: `${c.class} · ${c.why} · ${c.session}`}),
       c.status === 'triggered'
@@ -295,7 +301,7 @@
   pages.scorecard = async function () {
     const sc = await getJSON('scorecard.json').catch(() => null);
     const head = [h('h1', {text: 'Scorecard: did the plans work?'}),
-      h('p', {class: 'lead', text: 'Every plan the site publishes at 10:20 AM ET is logged, then settled at the next morning’s run against what the market actually did. Results are net of estimated costs.'})];
+      h('p', {class: 'lead', text: 'Every plan from the 10:20 AM ET run is logged, then settled at a later run against what the market actually did. Results are net of estimated costs, and plans too tight to pay their costs are blocked.'})];
     if (!sc || !sc.started) {
       app.replaceChildren(...head, h('section', {class: 'card empty', text: 'The journal starts with the next 10:20 AM ET weekday run. The first results appear the morning after.'}));
       return;
@@ -316,9 +322,10 @@
       {key: 'dollars', label: `$ at ${usd0(sc.per_r)}/R`, right: true, fmt: (r) => usd0(r.dollars), cls: (r) => cls(r.dollars)}], {empty: 'No settled trades yet.'});
     let tally = 'rule';
     const logBox = h('div');
-    const drawLog = () => logBox.replaceChildren(table(sc.log.filter((r) => tally === 'all' || (tally === 'rule' ? r.status === 'settled' : r.act_r_net != null && r.act_r_net !== '')), [
+    const drawLog = () => logBox.replaceChildren(table(sc.log.filter((r) => tally === 'all' || (tally === 'rule' ? r.status === 'settled' : tally === 'blocked' ? r.status === 'blocked' : r.status === 'settled' && r.act_r_net != null && r.act_r_net !== '' && !(r.act_cost_share > (sc.blocked.limit_pct || 100) / 100))), [
       {key: 'day', label: 'Session'}, {key: 'symbol', label: 'Ticker', fmt: symCell}, {key: 'class', label: 'Class'},
-      {key: 'status', label: 'Status', fmt: (r) => r.status === 'settled' ? (r.outcome || '') : r.status === 'no_trade' ? 'no trigger' : r.status},
+      {key: 'published_et', label: 'Published ET'},
+      {key: 'status', label: 'Status', fmt: (r) => r.status === 'settled' ? (r.outcome || '') : r.status === 'no_trade' ? 'no trigger' : r.status === 'blocked' ? `blocked: costs ${Math.round((r.cost_share || 0) * 100)}% of risk` : r.status},
       {key: 'entry_time', label: 'Entry at'}, {key: 'entry', label: 'Entry', right: true, fmt: (r) => px(r.entry)},
       {key: 'exit_time', label: 'Exit at'}, {key: 'exit', label: 'Exit', right: true, fmt: (r) => px(r.exit)},
       {key: 'r_net', label: 'Rule R', right: true, fmt: (r) => r.r_net == null || r.r_net === '' ? '' : Rf(+r.r_net), cls: (r) => cls(+r.r_net), sort: (r) => r.r_net === '' ? null : +r.r_net},
@@ -326,12 +333,16 @@
       {key: 'p_target', label: 'Predicted', right: true, fmt: (r) => r.p_target ? pct(+r.p_target) : ''}],
       {tall: true, sort: {key: 'day', dir: -1}, empty: 'Nothing in this view yet.'}));
     drawLog();
-    const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Which trades'}, ...[['rule', 'Rule record'], ['act', 'Actionable'], ['all', 'Everything logged']].map(([v, t]) =>
+    const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Which trades'}, ...[['rule', 'Rule record'], ['act', 'Actionable'], ['blocked', 'Blocked'], ['all', 'Everything logged']].map(([v, t]) =>
       h('button', {'aria-pressed': v === tally ? 'true' : 'false', text: t, onclick: (e) => { tally = v; seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === e.currentTarget ? 'true' : 'false')); drawLog(); }})));
     app.replaceChildren(...head,
       h('p', {class: 'disclaimer', style: 'margin-top:4px', text: early
         ? `Early days: ${int(R.n)} settled trades since ${sc.started}. Below about 200 trades (roughly 4–8 weeks) one good or bad day can swing everything; read these as a log, not a verdict.`
         : `${int(R.n)} settled trades since ${sc.started}. Past results, net of assumed costs; the future can differ.`}),
+      sc.timing && sc.timing.stock_sessions ? h('p', {class: 'small ' + (sc.timing.on_time < sc.timing.stock_sessions ? 'down' : 'muted'), style: 'margin:-4px 0 4px',
+        text: `Publish timing: ${sc.timing.on_time} of ${sc.timing.stock_sessions} stock sessions went out by 10:45 AM ET. GitHub sometimes starts scheduled runs hours late; late snapshots are logged with their real publish time (see the trade log), and "actionable" then means still open at that later time.`}) : null,
+      sc.blocked && sc.blocked.n ? h('p', {class: 'small muted', style: 'margin:0 0 4px',
+        text: `Cost filter: ${int(sc.blocked.n)} plans were blocked because round-trip costs exceeded ${sc.blocked.limit_pct}% of their risk. Left out of both tallies; had they been traded they would have made ${Rf(sc.blocked.would_r)} (${usd(sc.blocked.would_r * sc.per_r, 0)}).`}) : null,
       h('section', {class: 'grid g-kpi'},
         kpi('Rule record', R.n ? Rf(R.total_r) : '—', R.n ? `${int(R.n)} trades · ${usd0(R.dollars)} at ${usd0(sc.per_r)}/R` : 'no settled trades yet'),
         kpi('Actionable', A.n ? Rf(A.total_r) : '—', A.n ? `${int(A.n)} trades · ${usd0(A.dollars)}` : 'no settled trades yet'),
@@ -417,7 +428,7 @@
           h('li', {text: 'Time Machine: the rest of the session is rebuilt 10,000 times (seed 19) from the asset’s own 5-minute bars at that time of day over its last ~59 sessions, and the same rule is replayed on every one of those real sessions.'}),
           h('li', {text: 'Sizing and risk check run in your browser with the pack’s rules: whole shares (fractional units for coins) inside your max loss, position cap, max order and cash after a buffer; PASS or BLOCK on max loss, daily loss limit, reward:risk and the entry window.'}),
           h('li', {text: 'News Monitor: Yahoo Finance headlines per ticker, tagged. No SEC filings are fetched.'}),
-          h('li', {text: 'Journal: every plan published at 10:20 AM ET is logged, then settled the next morning with the same rule (stop first, then target, else out at the session’s last close), net of assumed costs. See Scorecard.'})),
+          h('li', {text: 'Journal: every plan published at 10:20 AM ET is logged, then settled the next morning with the same rule (stop first, then target, else out at the session’s last close), net of assumed costs. Plans whose round-trip cost would exceed 20% of their risk are blocked by the risk check and left out of the tallies. See Scorecard.'})),
         h('h2', {text: 'Crypto', style: 'margin-top:14px'}),
         p('The pack’s tools are built for New York market hours. For coins the same simulation code runs on UTC days (288 five-minute bars) with the opening range at 00:00–00:15 UTC. This adaptation is checked by reproducing the pack’s published TSLA result exactly (target first 29.4%, stop first 25.5%, record 13/15/5 of 33) when set to New York sessions.'),
         h('h2', {text: 'Limits of this', style: 'margin-top:14px'}),
@@ -437,7 +448,8 @@
           h('p', {class: 'muted small', style: 'margin-top:12px', text: 'This stock is scanned but not in today’s coverage, so it has no full trade plan or odds. Coverage: the watchlist, gold, silver, coins and the 25 most-traded opening-range breakouts.'})));
       return;
     }
-    const cfg = (await getJSON('config.json')).account;
+    const cfgDoc = await getJSON('config.json');
+    const cfg = Object.assign({}, cfgDoc.account, {journal: cfgDoc.journal});
     const b = d.board || {};
     const coin = b.class === 'Crypto';
     const tz = coin ? 'UTC' : 'ET';
