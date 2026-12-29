@@ -12,6 +12,9 @@
    code; coins on UTC days, see engine.py). Sizing and the risk check run in the browser.
 3. Headlines (the pack's trader-news, Yahoo feeds; no SEC filings) for what fired, metals and coins.
 Writes JSON into --out. A scan is a list of charts that match a rule, not a list of things to buy.
+
+Each covered asset's fetched chart is also saved to <work>/charts/<sym>.json, so the journal step of the
+same run settles from the data this run fetched instead of downloading it again.
 """
 import argparse, datetime, glob, json, math, os, subprocess, sys, time
 
@@ -35,6 +38,8 @@ CFG = json.load(open(A.config))
 WORK = os.path.abspath(A.work) if A.work else os.path.join(os.path.dirname(OUT), "_work")
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(os.path.join(OUT, "asset"), exist_ok=True)
+CHARTS = os.path.join(WORK, "charts")
+os.makedirs(CHARTS, exist_ok=True)
 sys.path.insert(0, os.path.join(PACK, "trader-scanner"))
 import scan  # noqa: E402  the pack's own scanner
 tm = engine.load_tm(PACK)
@@ -163,7 +168,10 @@ for sym in covered:
     is_coin = sym in coins
     try:
         res = tm.chart_result(tm.fetch_chart(sym), sym)
-        o = engine.run(tm, utc if is_coin else ny, res, NOW, day=NOW.date().isoformat() if is_coin else ny_day)
+        o = engine.run(tm, utc if is_coin else ny, res, NOW, day=NOW.date().isoformat() if is_coin else ny_day,
+                       spread_seeds=CFG.get("spread_seeds", 0))
+        with open(os.path.join(CHARTS, sym.replace("/", "_") + ".json"), "w") as fh:  # for the journal step
+            json.dump({"fetched_utc": NOW.strftime("%Y-%m-%dT%H:%MZ"), "result": res}, fh)
     except Exception as e:  # one asset failing does not stop the run
         o = {"status": "error", "error": str(e)[:200]}
     time.sleep(tm.PAUSE)
@@ -174,9 +182,11 @@ for sym in covered:
            "session": "UTC day" if is_coin else "New York session", "close": b.get("close"),
            "entry": o.get("entry"), "stop": o.get("stop"), "target": o.get("target"), "entry_time": o.get("entry_time"),
            "p_target": mc.get("p_target"), "p_stop": mc.get("p_stop"), "p_neither": mc.get("p_neither"),
+           "p_target_sd": mc.get("p_target_sd"), "p_stop_sd": mc.get("p_stop_sd"),
            "avg_R": mc.get("avg_R"), "hist_triggered": hi.get("triggered"), "hist_target": hi.get("target"),
            "hist_stop": hi.get("stop"), "hist_close": hi.get("close"), "hist_avg_R": hi.get("avg_R"),
-           "verdict": o.get("verdict"), "error": o.get("error") or o.get("mc_error"), "setups": b.get("setups", [])}
+           "data_flags": o.get("data_flags") or [], "verdict": o.get("verdict"),
+           "error": o.get("error") or o.get("mc_error"), "setups": b.get("setups", [])}
     row["so_far"] = so_far(o)
     cov_rows.append(row)
     doc = dict(o, symbol=sym, board=b, why=why, closes=closes.get(sym, []))
@@ -184,6 +194,9 @@ for sym in covered:
         doc[k] = [{kk: (rp(v) if kk not in ("time", "volume", "slot") else v) for kk, v in x.items()} for x in o.get("bars", [])]
     dump("asset/%s.json" % sym.replace("/", "_"), doc)
     print("pipeline %-9s %s" % (sym, o["status"]), file=sys.stderr)
+flagged = [c["symbol"] for c in cov_rows if c.get("data_flags")]
+if flagged:
+    notes.append("Data warnings on %s (bad bar or possible split in the last 60 days; odds less reliable)." % ", ".join(flagged))
 for f in glob.glob(os.path.join(OUT, "asset", "*.json")):  # drop assets no longer covered
     if os.path.basename(f)[:-5] not in {c.replace("/", "_") for c in covered}:
         os.remove(f)

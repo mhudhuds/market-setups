@@ -14,7 +14,7 @@ It is research and paper trading only. The site cannot place orders.
 | `pipeline/refresh.py` | Runs the pack's own tools: the scanner (Nasdaq Trader universe, Yahoo daily charts), the opening-range breakout scan, the Time Machine and the News Monitor. It writes JSON into `site/data/`. |
 | `pipeline/engine.py` | Drives the pack's Time Machine code with a choice of session: New York (stocks, GLD, SLV) or the UTC day (crypto, opening range 00:00–00:15 UTC). |
 | `pipeline/test_engine.py` | Runs on every refresh. It checks that the engine, set to New York sessions, reproduces the pack's own TSLA numbers exactly. If it does not, the run stops and nothing is published. |
-| `pipeline/journal.py` | The trade journal. It logs every plan published at 10:20 ET and settles each one at the next run with the pack's own rule: stop first, then target, else out at the session's last close. Results are net of the costs set in `config.json`. It writes `journal.csv` and `scorecard.json`. |
+| `pipeline/journal.py` | The trade journal. It logs every plan published at 10:20 ET and settles each one at the next run with the pack's own rule: stop first, then target, else out at the session's last close. Results are net of the costs set in `config.json`. It writes `journal.csv` and `scorecard.json`. It reuses the charts this run's refresh saved (`work/charts`) when they were fetched after the session ended, and fetches only when they weren't. |
 | `site/` | The website: plain HTML, CSS and JavaScript with d3, and no external requests. Position sizing and the risk check run in the visitor's browser. |
 | `config.json` | The one file you edit: the watchlist, metals, coins, how many breakouts get full coverage, and the default account and risk limits. |
 
@@ -51,6 +51,8 @@ Expect roughly 200 trades (4–8 weeks) before the numbers mean much. If the ear
 - **Yahoo Finance data is free and unofficial.** If Yahoo throttles GitHub's servers, the run still publishes but the header says "partial data".
 - **Odds come from each asset's own last ~60 days of 5-minute bars.** They cannot see earnings, news or a change in market regime.
 - **The crypto plans adapt the pack's method.** The pack is built for New York market hours. Here the same code runs on UTC days, and that adaptation is checked against the pack's published numbers.
+- **Bars are sanity-checked, not guaranteed.** Bad bars (high below open or close, low above them) and possible splits (a jump of more than 2× or less than 0.5× between bars, including overnight) in the 60-day window are flagged per asset (`data_flags`) and listed in the run notes. Odds for a flagged asset are less reliable.
+- **The odds are estimates from about 59 past sessions of the asset itself.** Simulation noise at 10,000 replays is only about ±0.5 points; the larger uncertainty comes from having only about 59 sessions to learn from. Setting `spread_seeds` in `config.json` adds `p_target_sd` and `p_stop_sd` to the data, but each seed adds roughly 0.4 s per stock and 1.5–2 s per coin, so it is off by default.
 - **GitHub may run scheduled jobs late at busy times.** Runs that start 10:16 AM ET or later use the opening-range mode, whatever slot they were scheduled for.
 
 ## Credits

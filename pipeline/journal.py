@@ -4,7 +4,8 @@ Each run:
   1. SETTLE every pending journal row whose session has ended: rebuild that session's plan with the
      same engine (so levels match what was published), then walk the bars: stop first, then target,
      bar by bar (a bar touching both counts as stop); otherwise out at the session's last close.
-     This is the pack's own history_replay rule.
+     This is the pack's own history_replay rule. It reuses the chart this run's refresh saved
+     (<work>/charts) when that chart was fetched after the session ended; otherwise it fetches.
   2. LOG (10:20 ET opening-range runs only) one row per covered asset for its session, the first
      time that session is published. Stocks are logged only when published during their New York
      session, coins only on their own UTC day.
@@ -76,8 +77,22 @@ def r_of(entry, stop, exit_, cost):
     return round(gross, 4), round(gross - cost * (entry + exit_) / risk, 4)
 
 
-def settle(rows, tm, cfg, now_utc):
+def cached_chart(cdir, row, tm):
+    """The chart a refresh saved, if it was fetched after the row's session ended. Else None."""
+    if not cdir:
+        return None
+    path = os.path.join(cdir, row["symbol"].replace("/", "_") + ".json")
+    try:
+        doc = json.load(open(path))
+        fu = datetime.datetime.strptime(doc["fetched_utc"][:16], "%Y-%m-%dT%H:%M")
+    except (OSError, ValueError, KeyError):
+        return None
+    return doc.get("result") if session_over(row, fu, tm) else None
+
+
+def settle(rows, tm, cfg, now_utc, work=None):
     sessions = {"ny": engine.Session("ny", tm), "utc": engine.Session("utc", tm)}
+    cdir = os.path.join(work, "charts") if work else None
     cache = {}
     for row in rows:
         if row["status"] != "pending" or not session_over(row, now_utc, tm):
@@ -86,10 +101,13 @@ def settle(rows, tm, cfg, now_utc):
         sess = sessions[row["session"]]
         cost = cfg["cost_pct_crypto" if row["session"] == "utc" else "cost_pct_stock"] / 100
         try:
-            if row["symbol"] not in cache:
-                cache[row["symbol"]] = tm.chart_result(tm.fetch_chart(row["symbol"]), row["symbol"])
-                time.sleep(tm.PAUSE)
-            o = engine.run(tm, sess, cache[row["symbol"]], now_utc, replays=1, day=row["day"])
+            res = cached_chart(cdir, row, tm)
+            if res is None:
+                if row["symbol"] not in cache:
+                    cache[row["symbol"]] = tm.chart_result(tm.fetch_chart(row["symbol"]), row["symbol"])
+                    time.sleep(tm.PAUSE)
+                res = cache[row["symbol"]]
+            o = engine.run(tm, sess, res, now_utc, replays=1, day=row["day"])
         except Exception as e:  # keep it pending; retry next run
             row["note"] = ("fetch failed: %s" % e)[:120]
             if age > 6:
@@ -107,6 +125,8 @@ def settle(rows, tm, cfg, now_utc):
         row["settled_utc"] = now_utc.strftime("%Y-%m-%dT%H:%MZ")
         if o["status"] != "triggered":
             row["status"], row["outcome"] = "no_trade", o["status"]
+            if row["pub_open"] == "1":
+                row["note"] = "published open, but the rebuild did not trigger; not counted as actionable"
         else:
             row["status"] = "settled"
             oc, ex, at = walk(bars, o["entry_slot"], o["entry"], o["stop"], o["target"], last_slot)
@@ -157,6 +177,16 @@ def log(rows, data, tm, now_utc):
 
 
 # ---------------------------------------------------------------- scorecard
+def cal_hit(r):
+    """A plan counts as a hit if it hit the target, or closed the session at or above it."""
+    if r["outcome"] == "target":
+        return True
+    if r["outcome"] == "close":
+        e, t = fnum(r.get("exit")), fnum(r.get("target"))
+        return e is not None and t is not None and e >= t
+    return False
+
+
 def stats(trades, key, per_r):
     """trades: settled rows with a value under key ('r_net' or 'act_r_net')."""
     rs = [fnum(t[key]) for t in trades]
@@ -209,7 +239,7 @@ def scorecard(rows, cfg_all):
         if xs:
             calib.append({"bin": "%d–%d%%" % (lo * 100, min(hi, 1) * 100), "n": len(xs),
                           "predicted": round(statistics.mean(fnum(r["p_target"]) for r in xs), 4),
-                          "actual": round(sum(1 for r in xs if r["outcome"] == "target") / len(xs), 4)})
+                          "actual": round(sum(1 for r in xs if cal_hit(r)) / len(xs), 4)})
     by_sym = {}
     for r in settled:
         s = by_sym.setdefault(r["symbol"], {"n": 0, "target": 0, "stop": 0, "close": 0, "total_r": 0.0})
@@ -236,6 +266,7 @@ def main():
     ap.add_argument("--pack", required=True)
     ap.add_argument("--config", required=True)
     ap.add_argument("--data", required=True)
+    ap.add_argument("--work", default=None, help="dir holding the refresh's charts/ (default: <data>/../_work)")
     ap.add_argument("--now", help="UTC time 'YYYY-MM-DD HH:MM' (testing)")
     a = ap.parse_args()
     cfg_all = json.load(open(a.config))
@@ -245,7 +276,8 @@ def main():
     path = os.path.join(a.data, "journal.csv")
     rows = list(csv.DictReader(open(path))) if os.path.exists(path) else []
     before = len(rows)
-    settle(rows, tm, cfg_all["journal"], now)
+    work = os.path.abspath(a.work) if a.work else os.path.join(os.path.dirname(os.path.abspath(a.data)), "_work")
+    settle(rows, tm, cfg_all["journal"], now, work)
     added = log(rows, a.data, tm, now)
     tmp = path + ".tmp"
     with open(tmp, "w", newline="") as fh:

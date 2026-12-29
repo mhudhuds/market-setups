@@ -8,12 +8,17 @@ the range to CLOSE above its high, stop = range midpoint rounded down to the cen
 10,000 replays (seed 19) drawn from the asset's own bars at that time of day over the past sessions,
 plus the same rule replayed on every past full session.
 
+Also, since the data is free and unofficial: every bar is sanity-checked (bad OHLC, possible splits)
+and reported in `data_flags`, and `spread_seeds` reports the standard deviation of the odds over
+extra Monte Carlo seeds.
+
 test_engine.py checks that this module, set to New York sessions, reproduces the pack's TSLA numbers.
 """
 import datetime
 import importlib.util
 import math
 import os
+import statistics
 
 EPOCH = datetime.datetime(1970, 1, 1)
 
@@ -42,6 +47,25 @@ class Session:
         return "%02d:%02d" % (m // 60 % 24, m % 60)
 
 
+def validate_bars(bars):
+    """Sanity-check bar dicts (keys o,h,l,c,start,date) in time order. Returns flag strings; [] = clean.
+    Pass bars across days together: a split shows up as an overnight gap between sessions."""
+    flags, prev = [], None
+    for b in bars:
+        o, h, l, c = b["o"], b["h"], b["l"], b["c"]
+        where = "%s %s" % (b.get("date", ""), b.get("start", "?"))
+        tol = 1e-6 * max(abs(o), abs(c), 1e-12)  # ignore float rounding in the feed
+        if h < l or h < max(o, c) - tol or l > min(o, c) + tol:
+            flags.append("bad_ohlc@" + where)
+        if prev and c:
+            ratio = c / prev
+            if ratio > 2.0 or ratio < 0.5:
+                flags.append("possible_split@" + where)
+        if c:
+            prev = c
+    return flags
+
+
 def parse(result, sess, now_utc):
     """Yahoo v8 chart result -> {date: {slot: bar}} of completed bars inside the session."""
     stamps = result.get("timestamp") or []
@@ -65,14 +89,14 @@ def parse(result, sess, now_utc):
     return days
 
 
-def run(tm, sess, result, now_utc, or_minutes=15, target_r=1.0, replays=10000, seed=19, window=2, day=None):
+def run(tm, sess, result, now_utc, or_minutes=15, target_r=1.0, replays=10000, seed=19, window=2, day=None, spread_seeds=0):
     """Today's plan and odds. Returns a dict with status: forming | waiting | triggered | no_data."""
     saved = (tm.SESSION_BARS, tm.OPEN_MIN)
     tm.SESSION_BARS, tm.OPEN_MIN = sess.n, sess.open_min  # the pack's engine reads these module constants
     try:
         days = parse(result, sess, now_utc)
         if not days:
-            return {"status": "no_data"}
+            return {"status": "no_data", "data_flags": []}
         today = day or max(days)
         D = days.get(today, {})
         n = or_minutes // 5
@@ -81,6 +105,8 @@ def run(tm, sess, result, now_utc, or_minutes=15, target_r=1.0, replays=10000, s
         out = {"day": today, "session": sess.kind, "bars_today": len(D), "pool_sessions": len(full),
                "bars": [{"slot": i, "time": D[i]["start"], "open": D[i]["o"], "high": D[i]["h"], "low": D[i]["l"],
                          "close": D[i]["c"], "volume": D[i]["v"]} for i in sorted(D)]}
+        seq = [days[d][i] for d in sorted(days) if d <= today for i in sorted(days[d])]
+        out["data_flags"] = validate_bars(seq)[:10]
         if not all(i in D for i in range(n)):
             out["status"] = "forming"
             return out
@@ -106,6 +132,14 @@ def run(tm, sess, result, now_utc, or_minutes=15, target_r=1.0, replays=10000, s
         pool = tm.build_pool(full)
         mc = tm.simulate(pool, entry, stop, target, k, last, replays=replays, seed=seed, window=window)
         mc.pop("sample_paths", None)
+        if spread_seeds:  # how much the odds move across Monte Carlo seeds (sampling noise only)
+            pts, pss = [mc["p_target"]], [mc["p_stop"]]
+            for sd in range(seed + 1, seed + 1 + spread_seeds):
+                m2 = tm.simulate(pool, entry, stop, target, k, last, replays=replays, seed=sd, window=window)
+                pts.append(m2["p_target"])
+                pss.append(m2["p_stop"])
+            mc["p_target_sd"] = round(statistics.pstdev(pts), 4)
+            mc["p_stop_sd"] = round(statistics.pstdev(pss), 4)
         mc["band_times"] = [sess.label(i) for i in range(k, last + 1)]
         hist = tm.history_replay(full, rule, last)
         for t in hist["trades"]:

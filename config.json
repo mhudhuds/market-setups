@@ -46,5 +46,7 @@
     "cost_pct_stock": 0.05,
     "cost_pct_crypto": 0.1,
     "_note": "Assumed slippage + fees per side, in percent of price. Deducted from every journal result."
-  }
+  },
+  "spread_seeds": 0,
+  "_spread_seeds_note": "Extra Monte Carlo seeds per covered asset to report p_target_sd/p_stop_sd. Measures simulation noise only (about 0.5 points at 10,000 replays), not how reliable ~59 past sessions are. Each seed adds ~0.4 s per stock and ~1.5-2 s per coin."
 }

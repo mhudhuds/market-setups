@@ -91,7 +91,7 @@ jobs:
 
       - name: Settle, log and score the trade journal
         if: steps.guard.outputs.go == 'true'
-        run: python3 pipeline/journal.py --pack pack --config config.json --data site/data
+        run: python3 pipeline/journal.py --pack pack --config config.json --data site/data --work work
 
       - name: Save this run's data to the data branch
         if: steps.guard.outputs.go == 'true'
